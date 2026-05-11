@@ -1,0 +1,338 @@
+import os
+import shutil
+from pathlib import Path
+import click
+from vidlib.db import init_db, insert_video, get_video, get_video_by_filename
+from vidlib.probe import probe_file
+from vidlib.naming import generate_filename, extract_date_from_name, sanitize_slug
+from vidlib.hasher import hash_file
+from vidlib.output import format_response, format_error, format_table
+from vidlib.llm_helper import suggest_type_and_slug, generate_description
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv"}
+
+def get_db():
+    db_path = Path(os.environ.get("VIDLIB_DB", str(Path.home() / ".vidlib" / "catalogue.db")))
+    return init_db(db_path)
+
+
+@click.group()
+def cli():
+    """vidlib — personal video catalogue"""
+    pass
+
+
+@cli.command()
+@click.argument("path")
+def scan(path):
+    """Probe video files and suggest names."""
+    p = Path(path)
+    files = [p] if p.is_file() else sorted(f for f in p.iterdir() if f.suffix.lower() in VIDEO_EXTENSIONS)
+    results = []
+    for f in files:
+        meta = probe_file(f)
+        if meta is None:
+            continue
+        date = extract_date_from_name(f.name)
+        meta["original_name"] = f.name
+        meta["suggested_date"] = date
+        meta["path"] = str(f)
+        results.append(meta)
+    click.echo(format_response("scan", results))
+
+
+@cli.command()
+@click.argument("path")
+@click.option("--type", "video_type", type=click.Choice(
+    ["reel", "demo", "meeting", "talk", "tutorial", "personal", "interview", "instruction"]))
+@click.option("--slug")
+@click.option("--tags", default=None, help="Comma-separated tags")
+@click.option("--people", default=None, help="Comma-separated @Names")
+@click.option("--description", default=None)
+@click.option("--source", default=None)
+@click.option("--date", default=None, help="YYYY-MM-DD")
+@click.option("--no-rename", is_flag=True, help="Keep original filename")
+@click.option("--no-llm", is_flag=True, help="Skip LLM suggestions")
+@click.option("--transcribe", is_flag=True, help="Transcribe via Groq Whisper")
+@click.option("--json", "json_output", is_flag=True, default=True, help="JSON output")
+def add(path, video_type, slug, tags, people, description, source, date, no_rename, no_llm, transcribe, json_output):
+    """Catalogue a video file."""
+    p = Path(path)
+    if not p.exists():
+        click.echo(format_error("add", f"File not found: {path}"))
+        return
+
+    meta = probe_file(p)
+    if meta is None:
+        click.echo(format_error("add", f"Could not read video metadata: {path}"))
+        return
+
+    file_hash = hash_file(p)
+    conn = get_db()
+
+    if not date:
+        date = extract_date_from_name(p.name)
+        if not date and meta.get("creation_time"):
+            date = meta["creation_time"][:10]
+        if not date:
+            from datetime import datetime
+            date = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
+
+    if not video_type or not slug:
+        if not no_llm:
+            suggestion = suggest_type_and_slug(p.name, meta)
+            if not video_type:
+                video_type = suggestion.get("type") or "personal"
+            if not slug:
+                slug = suggestion.get("slug") or sanitize_slug(p.stem)
+        else:
+            if not video_type:
+                video_type = "personal"
+            if not slug:
+                slug = sanitize_slug(p.stem)
+
+    if not description and not no_llm:
+        description = generate_description(filename=p.name, metadata=meta)
+
+    ext = p.suffix
+    new_filename = generate_filename(date, video_type, slug, ext)
+
+    original_name = p.name
+    if not no_rename:
+        new_path = p.parent / new_filename
+        shutil.move(str(p), str(new_path))
+        local_path = str(new_path)
+    else:
+        local_path = str(p)
+
+    import json as json_mod
+    tags_json = json_mod.dumps([t.strip() for t in tags.split(",")]) if tags else "[]"
+    people_json = json_mod.dumps([pp.strip() for pp in people.split(",")]) if people else "[]"
+
+    try:
+        video_id = insert_video(conn, {
+            "filename": new_filename,
+            "original_name": original_name,
+            "type": video_type,
+            "slug": slug,
+            "date": date,
+            "description": description,
+            "duration_secs": meta.get("duration_secs"),
+            "width": meta.get("width"),
+            "height": meta.get("height"),
+            "codec": meta.get("codec"),
+            "filesize": meta.get("filesize"),
+            "local_path": local_path,
+            "tags": tags_json,
+            "people": people_json,
+            "source": source,
+            "sha256": file_hash,
+        })
+    except ValueError as e:
+        click.echo(format_error("add", str(e)))
+        conn.close()
+        return
+
+    record = get_video(conn, video_id)
+    conn.close()
+
+    warnings = []
+    if not description:
+        warnings.append("No description generated")
+    click.echo(format_response("add", record, warnings=warnings))
+
+
+@cli.command()
+@click.argument("identifier")
+@click.option("--json", "json_output", is_flag=True, default=True)
+def info(identifier, json_output):
+    """Show full record for a video."""
+    conn = get_db()
+    try:
+        video_id = int(identifier)
+        record = get_video(conn, video_id)
+    except ValueError:
+        record = get_video_by_filename(conn, identifier)
+    conn.close()
+    if record is None:
+        click.echo(format_error("info", f"Video not found: {identifier}"))
+        return
+    click.echo(format_response("info", record))
+
+
+@cli.command()
+@click.argument("query")
+@click.option("--type", "type_filter")
+@click.option("--year")
+@click.option("--source")
+@click.option("--person")
+@click.option("--tag")
+@click.option("--limit", default=50, type=int)
+@click.option("--json", "json_output", is_flag=True, default=False)
+def search(query, type_filter, year, source, person, tag, limit, json_output):
+    """Search the video catalogue."""
+    from vidlib.db import search_videos
+    conn = get_db()
+    results = search_videos(conn, query, type_filter=type_filter, year_filter=year,
+                            source_filter=source, person_filter=person, tag_filter=tag, limit=limit)
+    conn.close()
+    if json_output:
+        click.echo(format_response("search", results))
+    else:
+        click.echo(format_table(results))
+
+
+@cli.command()
+@click.argument("video_id", type=int)
+@click.option("--tags")
+@click.option("--people")
+@click.option("--description")
+@click.option("--type", "video_type")
+@click.option("--slug")
+@click.option("--json", "json_output", is_flag=True, default=True)
+def edit(video_id, tags, people, description, video_type, slug, json_output):
+    """Update video metadata."""
+    from vidlib.db import update_video
+    import json as json_mod
+    conn = get_db()
+    record = get_video(conn, video_id)
+    if not record:
+        click.echo(format_error("edit", f"Video not found: {video_id}"))
+        conn.close()
+        return
+    updates = {}
+    if description is not None:
+        updates["description"] = description
+    if tags is not None:
+        updates["tags"] = json_mod.dumps([t.strip() for t in tags.split(",")])
+    if people is not None:
+        updates["people"] = json_mod.dumps([p.strip() for p in people.split(",")])
+    if video_type is not None:
+        updates["type"] = video_type
+    if slug is not None:
+        updates["slug"] = slug
+    update_video(conn, video_id, updates)
+    record = get_video(conn, video_id)
+    conn.close()
+    click.echo(format_response("edit", record))
+
+
+@cli.command()
+@click.option("--json", "json_output", is_flag=True, default=False)
+def stats(json_output):
+    """Show catalogue statistics."""
+    from vidlib.db import get_stats
+    conn = get_db()
+    s = get_stats(conn)
+    conn.close()
+    if json_output:
+        click.echo(format_response("stats", s))
+    else:
+        click.echo(f"Total: {s['total_count']} videos")
+        click.echo(f"Synced: {s['synced_count']}  Local-only: {s['local_only_count']}")
+        for t, info in s["by_type"].items():
+            click.echo(f"  {t}: {info['count']} ({info['size']} bytes, {info['duration']:.0f}s)")
+
+
+@cli.command()
+@click.option("--id", "video_id", type=int, default=None)
+@click.option("--all", "sync_all", is_flag=True)
+@click.option("--dry-run", is_flag=True)
+@click.option("--json", "json_output", is_flag=True, default=True)
+def sync(video_id, sync_all, dry_run, json_output):
+    """Sync videos to LaCie via rsync/SSH."""
+    from vidlib.sync import build_remote_path, sync_video
+    from vidlib.db import update_video
+    conn = get_db()
+    if video_id:
+        records = [get_video(conn, video_id)]
+    elif sync_all:
+        rows = conn.execute("SELECT * FROM videos WHERE remote_path IS NULL AND local_path IS NOT NULL").fetchall()
+        records = [dict(r) for r in rows]
+    else:
+        click.echo(format_error("sync", "Specify --id N or --all"))
+        conn.close()
+        return
+    results = []
+    for record in records:
+        if record is None:
+            continue
+        remote = build_remote_path(record["date"], record["type"], record["filename"])
+        result = sync_video(record["local_path"], remote, dry_run=dry_run)
+        if result["success"] and not dry_run:
+            update_video(conn, record["id"], {"remote_path": remote})
+        results.append({"id": record["id"], "filename": record["filename"], **result})
+    conn.close()
+    click.echo(format_response("sync", results))
+
+
+@cli.command()
+@click.argument("folder")
+@click.option("--no-llm", is_flag=True)
+@click.option("--dry-run", is_flag=True, help="Preview only, don't add")
+@click.option("--json", "json_output", is_flag=True, default=False)
+def batch(folder, no_llm, dry_run, json_output):
+    """Scan a folder of videos and suggest cataloguing."""
+    folder_path = Path(folder)
+    if not folder_path.is_dir():
+        click.echo(format_error("batch", f"Not a directory: {folder}"))
+        return
+    files = sorted(f for f in folder_path.iterdir() if f.suffix.lower() in VIDEO_EXTENSIONS)
+    if not files:
+        click.echo(format_error("batch", f"No video files found in {folder}"))
+        return
+    scan_results = []
+    for f in files:
+        meta = probe_file(f)
+        if meta is None:
+            continue
+        date = extract_date_from_name(f.name)
+        if not date and meta.get("creation_time"):
+            date = meta["creation_time"][:10]
+        if not date:
+            from datetime import datetime
+            date = datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d")
+        if not no_llm:
+            suggestion = suggest_type_and_slug(f.name, meta)
+            video_type = suggestion.get("type") or "personal"
+            slug_val = suggestion.get("slug") or sanitize_slug(f.stem)
+        else:
+            video_type = "personal"
+            slug_val = sanitize_slug(f.stem)
+        scan_results.append({
+            "path": str(f),
+            "original_name": f.name,
+            "suggested_date": date,
+            "suggested_type": video_type,
+            "suggested_slug": slug_val,
+            **meta,
+        })
+    click.echo(format_response("batch", scan_results))
+
+
+@cli.command()
+@click.option("--format", "fmt", type=click.Choice(["json", "csv"]), default="json")
+@click.option("--output", "output_path", default=None)
+def export(fmt, output_path):
+    """Export full catalogue."""
+    import json as json_mod
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM videos ORDER BY date DESC").fetchall()
+    records = [dict(r) for r in rows]
+    conn.close()
+    if fmt == "json":
+        content = json_mod.dumps(records, indent=2, default=str)
+    else:
+        import csv
+        import io
+        buf = io.StringIO()
+        if records:
+            writer = csv.DictWriter(buf, fieldnames=records[0].keys())
+            writer.writeheader()
+            writer.writerows(records)
+        content = buf.getvalue()
+    if output_path:
+        Path(output_path).write_text(content)
+        click.echo(format_response("export", {"path": output_path, "count": len(records)}))
+    else:
+        click.echo(content)
