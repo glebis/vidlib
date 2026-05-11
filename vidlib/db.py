@@ -28,31 +28,39 @@ CREATE TABLE IF NOT EXISTS videos (
   segments        TEXT,
   transcript_backend TEXT,
   transcribed_at  TEXT,
+  vision_summary  TEXT,
+  vision_type     TEXT,
+  vision_topics   TEXT,
+  ocr_text        TEXT,
+  face_count      INTEGER,
+  vision_backend  TEXT,
+  analyzed_at     TEXT,
+  vision_raw      TEXT,
   created_at    TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
   updated_at    TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS videos_fts USING fts5(
-  description, transcript, tags, people,
+  description, transcript, tags, people, ocr_text, vision_summary,
   content='videos',
   content_rowid='id'
 );
 
 CREATE TRIGGER IF NOT EXISTS videos_ai AFTER INSERT ON videos BEGIN
-  INSERT INTO videos_fts(rowid, description, transcript, tags, people)
-  VALUES (new.id, new.description, new.transcript, new.tags, new.people);
+  INSERT INTO videos_fts(rowid, description, transcript, tags, people, ocr_text, vision_summary)
+  VALUES (new.id, new.description, new.transcript, new.tags, new.people, new.ocr_text, new.vision_summary);
 END;
 
 CREATE TRIGGER IF NOT EXISTS videos_ad AFTER DELETE ON videos BEGIN
-  INSERT INTO videos_fts(videos_fts, rowid, description, transcript, tags, people)
-  VALUES ('delete', old.id, old.description, old.transcript, old.tags, old.people);
+  INSERT INTO videos_fts(videos_fts, rowid, description, transcript, tags, people, ocr_text, vision_summary)
+  VALUES ('delete', old.id, old.description, old.transcript, old.tags, old.people, old.ocr_text, old.vision_summary);
 END;
 
 CREATE TRIGGER IF NOT EXISTS videos_au AFTER UPDATE ON videos BEGIN
-  INSERT INTO videos_fts(videos_fts, rowid, description, transcript, tags, people)
-  VALUES ('delete', old.id, old.description, old.transcript, old.tags, old.people);
-  INSERT INTO videos_fts(rowid, description, transcript, tags, people)
-  VALUES (new.id, new.description, new.transcript, new.tags, new.people);
+  INSERT INTO videos_fts(videos_fts, rowid, description, transcript, tags, people, ocr_text, vision_summary)
+  VALUES ('delete', old.id, old.description, old.transcript, old.tags, old.people, old.ocr_text, old.vision_summary);
+  INSERT INTO videos_fts(rowid, description, transcript, tags, people, ocr_text, vision_summary)
+  VALUES (new.id, new.description, new.transcript, new.tags, new.people, new.ocr_text, new.vision_summary);
 END;
 
 CREATE INDEX IF NOT EXISTS idx_videos_type ON videos(type);
@@ -66,6 +74,47 @@ MIGRATIONS = {
         ALTER TABLE videos ADD COLUMN segments TEXT DEFAULT NULL;
         ALTER TABLE videos ADD COLUMN transcript_backend TEXT DEFAULT NULL;
         ALTER TABLE videos ADD COLUMN transcribed_at TEXT DEFAULT NULL;
+    """,
+    3: """
+        ALTER TABLE videos ADD COLUMN vision_summary TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN vision_type TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN vision_topics TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN ocr_text TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN face_count INTEGER DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN vision_backend TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN analyzed_at TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN vision_raw TEXT DEFAULT NULL;
+
+        DROP TRIGGER IF EXISTS videos_ai;
+        DROP TRIGGER IF EXISTS videos_ad;
+        DROP TRIGGER IF EXISTS videos_au;
+        INSERT INTO videos_fts(videos_fts) VALUES('rebuild');
+        DROP TABLE IF EXISTS videos_fts;
+
+        CREATE VIRTUAL TABLE videos_fts USING fts5(
+            description, transcript, tags, people, ocr_text, vision_summary,
+            content='videos',
+            content_rowid='id'
+        );
+
+        CREATE TRIGGER videos_ai AFTER INSERT ON videos BEGIN
+            INSERT INTO videos_fts(rowid, description, transcript, tags, people, ocr_text, vision_summary)
+            VALUES (new.id, new.description, new.transcript, new.tags, new.people, new.ocr_text, new.vision_summary);
+        END;
+
+        CREATE TRIGGER videos_ad AFTER DELETE ON videos BEGIN
+            INSERT INTO videos_fts(videos_fts, rowid, description, transcript, tags, people, ocr_text, vision_summary)
+            VALUES ('delete', old.id, old.description, old.transcript, old.tags, old.people, old.ocr_text, old.vision_summary);
+        END;
+
+        CREATE TRIGGER videos_au AFTER UPDATE ON videos BEGIN
+            INSERT INTO videos_fts(videos_fts, rowid, description, transcript, tags, people, ocr_text, vision_summary)
+            VALUES ('delete', old.id, old.description, old.transcript, old.tags, old.people, old.ocr_text, old.vision_summary);
+            INSERT INTO videos_fts(rowid, description, transcript, tags, people, ocr_text, vision_summary)
+            VALUES (new.id, new.description, new.transcript, new.tags, new.people, new.ocr_text, new.vision_summary);
+        END;
+
+        INSERT INTO videos_fts(videos_fts) VALUES('rebuild');
     """,
 }
 
@@ -84,7 +133,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     current = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
     if current == 0:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)").fetchall()}
-        if "segments" in cols:
+        if "vision_raw" in cols:
             # New DB: SCHEMA already includes all columns, mark all versions applied
             for v in sorted(MIGRATIONS.keys()):
                 conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", (v,))
@@ -124,6 +173,8 @@ def insert_video(conn: sqlite3.Connection, data: dict) -> int:
         "duration_secs", "width", "height", "codec", "filesize", "local_path",
         "remote_path", "transcript", "tags", "people", "source", "subtitles", "sha256",
         "segments", "transcript_backend", "transcribed_at",
+        "vision_summary", "vision_type", "vision_topics", "ocr_text",
+        "face_count", "vision_backend", "analyzed_at", "vision_raw",
     ]
     present = {k: v for k, v in data.items() if k in columns and v is not None}
     cols = ", ".join(present.keys())
@@ -190,6 +241,8 @@ def update_video(conn: sqlite3.Connection, video_id: int, data: dict) -> None:
         "filename", "type", "slug", "date", "description", "local_path",
         "remote_path", "transcript", "tags", "people", "source", "subtitles",
         "segments", "transcript_backend", "transcribed_at",
+        "vision_summary", "vision_type", "vision_topics", "ocr_text",
+        "face_count", "vision_backend", "analyzed_at", "vision_raw",
     }
     updates = {k: v for k, v in data.items() if k in allowed}
     if not updates:

@@ -234,7 +234,7 @@ def test_schema_version_is_current(tmp_path):
     db_path = tmp_path / "test.db"
     conn = init_db(db_path)
     version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-    assert version == 2
+    assert version == 3
     conn.close()
 
 
@@ -254,7 +254,7 @@ def test_migration_is_idempotent(tmp_path):
     conn.close()
     conn = init_db(db_path)
     version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-    assert version == 2
+    assert version == 3
     conn.close()
 
 
@@ -276,4 +276,73 @@ def test_insert_video_with_segments(tmp_path):
     assert video["segments"] is not None
     assert video["transcript_backend"] == "mlx:whisper-large-v3-turbo"
     assert video["transcribed_at"] == "2026-05-10T12:00:00"
+    conn.close()
+
+
+def test_migration_v3_adds_vision_columns(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)").fetchall()}
+    assert "vision_summary" in cols
+    assert "vision_type" in cols
+    assert "vision_topics" in cols
+    assert "ocr_text" in cols
+    assert "face_count" in cols
+    assert "vision_backend" in cols
+    assert "analyzed_at" in cols
+    assert "vision_raw" in cols
+    conn.close()
+
+
+def test_schema_version_is_3(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    assert version == 3
+    conn.close()
+
+
+def test_fts_includes_ocr_and_vision(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    vid = insert_video(conn, {
+        "filename": "20260510-demo-ocr-test.mp4",
+        "type": "demo",
+        "slug": "ocr-test",
+        "date": "2026-05-10",
+        "sha256": "visionhash1",
+    })
+    update_video(conn, vid, {
+        "ocr_text": "Welcome to the dashboard tutorial",
+        "vision_summary": "Screen recording showing a data dashboard",
+    })
+    results = search_videos(conn, "dashboard")
+    assert len(results) == 1
+    assert results[0]["id"] == vid
+    conn.close()
+
+
+def test_insert_video_with_vision_fields(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    vid = insert_video(conn, {
+        "filename": "20260510-talk-vision.mp4",
+        "type": "talk",
+        "slug": "vision",
+        "date": "2026-05-10",
+        "vision_summary": "A presentation about AI",
+        "vision_type": "presentation",
+        "vision_topics": '["AI", "machine learning"]',
+        "ocr_text": "Slide 1: Introduction to AI",
+        "face_count": 1,
+        "vision_backend": "ollama:qwen2.5vl:3b",
+        "analyzed_at": "2026-05-10T15:00:00",
+        "vision_raw": '{"frames_sent": 8}',
+        "sha256": "visionhash2",
+    })
+    video = get_video(conn, vid)
+    assert video["vision_summary"] == "A presentation about AI"
+    assert video["vision_type"] == "presentation"
+    assert video["face_count"] == 1
+    assert video["vision_raw"] == '{"frames_sent": 8}'
     conn.close()
