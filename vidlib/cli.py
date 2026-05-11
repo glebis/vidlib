@@ -533,21 +533,34 @@ def models_install(ctx, backend, confirm):
 
     if backend == "mlx":
         model_name = transcribe_cfg.get("mlx", {}).get("model", mlx_mod.DEFAULT_MODEL)
-        install_cmd = f"pip install mlx-whisper && python -c \"import mlx_whisper; mlx_whisper.transcribe('/dev/null', path_or_hf_repo='{model_name}')\""
-        data = {
-            "backend": "mlx",
-            "model": model_name,
-            "install_command": install_cmd,
-            "note": "Run install_command to download model weights via Hugging Face",
-        }
-        click.echo(json_mod.dumps({"status": "action_required", "command": "models install", "data": data, "warnings": []}, indent=2))
+        if confirm:
+            try:
+                from huggingface_hub import snapshot_download
+                click.echo(json_mod.dumps({"status": "downloading", "command": "models install", "data": {"backend": "mlx", "model": model_name}}, indent=2), err=True)
+                path = snapshot_download(model_name)
+                click.echo(format_response("models install", {"backend": "mlx", "model": model_name, "path": path}))
+            except Exception as e:
+                click.echo(format_error("models install", f"Download failed: {e}"))
+                ctx.exit(1)
+        elif not ctx.obj["json"]:
+            if click.confirm(f"Download {model_name} (~3GB)?"):
+                from huggingface_hub import snapshot_download
+                path = snapshot_download(model_name)
+                click.echo(format_response("models install", {"backend": "mlx", "model": model_name, "path": path}))
+            else:
+                click.echo(format_response("models install", {"cancelled": True}))
+        else:
+            click.echo(json_mod.dumps({
+                "status": "action_required",
+                "command": "models install",
+                "data": {"backend": "mlx", "model": model_name, "install_command": f"vidlib models install mlx --confirm"},
+            }, indent=2))
     elif backend == "groq":
-        data = {
-            "backend": "groq",
-            "install_command": "export GROQ_API_KEY=<your-key>",
-            "note": "Groq uses a cloud API — set GROQ_API_KEY environment variable",
-        }
-        click.echo(json_mod.dumps({"status": "action_required", "command": "models install", "data": data, "warnings": []}, indent=2))
+        click.echo(json_mod.dumps({
+            "status": "action_required",
+            "command": "models install",
+            "data": {"backend": "groq", "install_command": "export GROQ_API_KEY=<your-key>", "note": "Cloud API — set env var"},
+        }, indent=2))
     else:
         click.echo(format_error("models install", f"Unknown backend: {backend}"))
         ctx.exit(1)
