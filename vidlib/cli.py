@@ -60,8 +60,9 @@ def scan(ctx, path):
 @click.option("--no-rename", is_flag=True, help="Keep original filename")
 @click.option("--no-llm", is_flag=True, help="Skip LLM suggestions")
 @click.option("--transcribe", is_flag=True, help="Transcribe via Groq Whisper")
+@click.option("--analyze", "run_analyze", is_flag=True, help="Analyze vision after adding")
 @click.pass_context
-def add(ctx, path, video_type, slug, tags, people, description, source, date, no_rename, no_llm, transcribe):
+def add(ctx, path, video_type, slug, tags, people, description, source, date, no_rename, no_llm, transcribe, run_analyze):
     """Catalogue a video file."""
     p = Path(path)
     if not p.exists():
@@ -152,6 +153,9 @@ def add(ctx, path, video_type, slug, tags, people, description, source, date, no
 
     if transcribe:
         ctx.invoke(transcribe_cmd, identifier=str(video_id), backend=None)
+
+    if run_analyze:
+        ctx.invoke(analyze_cmd, identifier=str(video_id), backend="ollama", max_frames=None, no_apple_vision=False)
 
 
 def _get_config_path() -> Path:
@@ -270,6 +274,140 @@ def transcribe_cmd(ctx, identifier, backend, language, model):
     else:
         # Path mode: return raw transcript result
         click.echo(format_response("transcribe", result.to_dict()))
+
+
+def _load_vision_backend_module(backend: str):
+    """Return the vision VLM backend module or None if unknown."""
+    if backend == "ollama":
+        from vidlib.vision import ollama_vlm
+        return ollama_vlm
+    elif backend == "gemini":
+        from vidlib.vision import gemini_vlm
+        return gemini_vlm
+    return None
+
+
+@cli.command("analyze")
+@click.argument("identifier")
+@click.option("--backend", default="ollama", help="Vision backend: ollama or gemini")
+@click.option("--frames", "max_frames", type=int, default=None, help="Max keyframes to extract")
+@click.option("--no-apple-vision", is_flag=True, help="Skip Apple Vision OCR/face analysis")
+@click.pass_context
+def analyze_cmd(ctx, identifier, backend, max_frames, no_apple_vision):
+    """Analyze a video with vision AI by ID or file path."""
+    from vidlib.vision import keyframes as keyframes_mod
+    from vidlib.vision import apple_vision as apple_vision_mod
+    from vidlib.vision import select as select_mod
+
+    # Resolve vision backend
+    backend_mod = _load_vision_backend_module(backend)
+    if backend_mod is None:
+        click.echo(format_error("analyze", f"Unknown backend: {backend}"))
+        ctx.exit(1)
+        return
+
+    if not backend_mod.check_runtime():
+        click.echo(format_error("analyze", f"Vision backend '{backend}' is not available"))
+        ctx.exit(1)
+        return
+
+    model_name = backend_mod.default_model()
+    model_status = backend_mod.check_model(model_name)
+    if not model_status.installed:
+        click.echo(format_error("analyze", f"Model '{model_name}' not installed for backend '{backend}'"))
+        ctx.exit(1)
+        return
+
+    # Determine source: numeric = DB lookup, else treat as file path
+    is_db_lookup = identifier.isdigit()
+    if is_db_lookup:
+        conn = get_db()
+        record = get_video(conn, int(identifier))
+        conn.close()
+        if record is None:
+            click.echo(format_error("analyze", f"Video not found: {identifier}"))
+            ctx.exit(1)
+            return
+        video_path = Path(record["local_path"])
+    else:
+        video_path = Path(identifier)
+        if not video_path.exists():
+            click.echo(format_error("analyze", f"File not found: {identifier}"))
+            ctx.exit(1)
+            return
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+
+        # Extract keyframes
+        frames = keyframes_mod.extract_keyframes(video_path, tmp_path, max_frames=max_frames)
+        if not frames:
+            click.echo(format_error("analyze", "Keyframe extraction produced no frames"))
+            ctx.exit(1)
+            return
+
+        # Run Apple Vision for OCR + face detection
+        apple_result = None
+        if not no_apple_vision:
+            apple_result = apple_vision_mod.analyze_frames(frames)
+            # Select representative frames based on Apple Vision analysis
+            if apple_result and apple_result.frame_analyses:
+                selected_analyses = select_mod.select_representative_frames(
+                    apple_result.frame_analyses, max_frames=8
+                )
+                frames = [Path(fa.path) for fa in selected_analyses if Path(fa.path).exists()]
+                if not frames:
+                    # Fallback: all frames if paths don't resolve
+                    frames = keyframes_mod.extract_keyframes(video_path, tmp_path, max_frames=8)
+
+        # Build context string for VLM prompt
+        context_parts = []
+        if apple_result:
+            if apple_result.has_text:
+                context_parts.append(f"OCR text detected: {apple_result.total_unique_text[:500]}")
+            if apple_result.has_faces:
+                context_parts.append(f"Faces detected (max {apple_result.max_face_count} in one frame)")
+        context = " | ".join(context_parts) if context_parts else "No additional context"
+
+        # Call VLM
+        description = backend_mod.describe(frames, context=context, model=model_name)
+
+    # Build result dict
+    result_data = {
+        "vision_summary": description.summary,
+        "vision_type": description.video_type,
+        "vision_topics": description.topics,
+        "vision_backend": description.backend,
+        "frames_sent": description.frames_sent,
+        "people_description": description.people_description,
+    }
+    if apple_result:
+        result_data["ocr_text"] = apple_result.total_unique_text
+        result_data["face_count"] = apple_result.max_face_count
+        result_data["has_text"] = apple_result.has_text
+        result_data["has_faces"] = apple_result.has_faces
+
+    # Store in DB if identifier was numeric
+    if is_db_lookup:
+        from vidlib.db import update_video
+        from datetime import datetime
+        conn = get_db()
+        db_updates = {
+            "vision_summary": description.summary,
+            "vision_type": description.video_type,
+            "vision_topics": json_mod.dumps(description.topics),
+            "vision_backend": description.backend,
+            "analyzed_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        if apple_result:
+            db_updates["ocr_text"] = apple_result.total_unique_text
+            db_updates["face_count"] = apple_result.max_face_count
+        update_video(conn, int(identifier), db_updates)
+        record = get_video(conn, int(identifier))
+        conn.close()
+        result_data["id"] = record["id"]
+
+    click.echo(format_response("analyze", result_data))
 
 
 @cli.command()
