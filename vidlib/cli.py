@@ -255,7 +255,7 @@ def transcribe_cmd(ctx, identifier, backend, language, model):
             "transcript": result.text,
             "segments": result.segments_json(),
             "transcript_backend": transcript_backend_str,
-            "transcribed_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
+            "transcribed_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
         })
         record = get_video(conn, int(identifier))
         conn.close()
