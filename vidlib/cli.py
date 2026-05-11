@@ -471,6 +471,110 @@ def batch(ctx, folder, no_llm, dry_run):
     click.echo(format_response("batch", scan_results))
 
 
+@cli.group("models")
+@click.pass_context
+def models_group(ctx):
+    """Manage transcription models."""
+    ctx.ensure_object(dict)
+
+
+@models_group.command("list")
+@click.pass_context
+def models_list(ctx):
+    """List known models and their install status."""
+    from vidlib.config import load_config
+    from vidlib.transcribe import mlx as mlx_mod
+
+    cfg = load_config(_get_config_path())
+    transcribe_cfg = cfg.get("transcribe", {})
+
+    entries = []
+    # MLX backend
+    mlx_cfg = transcribe_cfg.get("mlx", {})
+    mlx_model = mlx_cfg.get("model", mlx_mod.DEFAULT_MODEL)
+    mlx_model_path = mlx_cfg.get("model_path")
+    mlx_status = mlx_mod.check_model(mlx_model, mlx_model_path)
+    entries.append({
+        "backend": "mlx",
+        "model": mlx_status.name,
+        "installed": mlx_status.installed,
+        "path": mlx_status.path,
+        "size_bytes": mlx_status.size_bytes,
+    })
+
+    click.echo(format_response("models list", entries))
+
+
+@models_group.command("scan")
+@click.pass_context
+def models_scan(ctx):
+    """Scan filesystem for installed models."""
+    from vidlib.transcribe import mlx as mlx_mod
+
+    found = []
+    mlx_path = mlx_mod._find_model_path(mlx_mod.DEFAULT_MODEL)
+    if mlx_path:
+        found.append({"backend": "mlx", "model": mlx_mod.DEFAULT_MODEL, "path": mlx_path})
+
+    click.echo(format_response("models scan", {"found": found, "count": len(found)}))
+
+
+@models_group.command("install")
+@click.argument("backend")
+@click.option("--confirm", is_flag=True, help="Skip confirmation prompt (human mode)")
+@click.pass_context
+def models_install(ctx, backend, confirm):
+    """Show install instructions for a backend's model."""
+    from vidlib.config import load_config
+    from vidlib.transcribe import mlx as mlx_mod
+
+    cfg = load_config(_get_config_path())
+    transcribe_cfg = cfg.get("transcribe", {})
+
+    if backend == "mlx":
+        model_name = transcribe_cfg.get("mlx", {}).get("model", mlx_mod.DEFAULT_MODEL)
+        install_cmd = f"pip install mlx-whisper && python -c \"import mlx_whisper; mlx_whisper.transcribe('/dev/null', path_or_hf_repo='{model_name}')\""
+        data = {
+            "backend": "mlx",
+            "model": model_name,
+            "install_command": install_cmd,
+            "note": "Run install_command to download model weights via Hugging Face",
+        }
+        click.echo(json_mod.dumps({"status": "action_required", "command": "models install", "data": data, "warnings": []}, indent=2))
+    elif backend == "groq":
+        data = {
+            "backend": "groq",
+            "install_command": "export GROQ_API_KEY=<your-key>",
+            "note": "Groq uses a cloud API — set GROQ_API_KEY environment variable",
+        }
+        click.echo(json_mod.dumps({"status": "action_required", "command": "models install", "data": data, "warnings": []}, indent=2))
+    else:
+        click.echo(format_error("models install", f"Unknown backend: {backend}"))
+        ctx.exit(1)
+
+
+@models_group.command("path")
+@click.argument("backend")
+@click.argument("path")
+@click.pass_context
+def models_path(ctx, backend, path):
+    """Register a local model path for a backend."""
+    from vidlib.config import load_config, save_config, set_value as cfg_set_value
+
+    model_path = Path(path)
+    if not model_path.exists() or not model_path.is_dir():
+        click.echo(format_error("models path", f"Path does not exist or is not a directory: {path}"))
+        ctx.exit(1)
+        return
+
+    config_path = _get_config_path()
+    cfg = load_config(config_path)
+    cfg_set_value(cfg, f"transcribe.{backend}.model_path", str(model_path))
+    save_config(config_path, cfg)
+
+    click.echo(format_response("models path", {"backend": backend, "path": str(model_path)}))
+
+
 @cli.command()
 @click.option("--format", "fmt", type=click.Choice(["json", "csv"]), default="json")
 @click.option("--output", "output_path", default=None)
