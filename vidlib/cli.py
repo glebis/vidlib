@@ -17,14 +17,18 @@ def get_db():
 
 
 @click.group()
-def cli():
+@click.option("--json/--human", "json_output", default=True, help="JSON (default) or human-readable output")
+@click.pass_context
+def cli(ctx, json_output):
     """vidlib — personal video catalogue"""
-    pass
+    ctx.ensure_object(dict)
+    ctx.obj["json"] = json_output
 
 
 @cli.command()
 @click.argument("path")
-def scan(path):
+@click.pass_context
+def scan(ctx, path):
     """Probe video files and suggest names."""
     p = Path(path)
     files = [p] if p.is_file() else sorted(f for f in p.iterdir() if f.suffix.lower() in VIDEO_EXTENSIONS)
@@ -54,17 +58,19 @@ def scan(path):
 @click.option("--no-rename", is_flag=True, help="Keep original filename")
 @click.option("--no-llm", is_flag=True, help="Skip LLM suggestions")
 @click.option("--transcribe", is_flag=True, help="Transcribe via Groq Whisper")
-@click.option("--json", "json_output", is_flag=True, default=True, help="JSON output")
-def add(path, video_type, slug, tags, people, description, source, date, no_rename, no_llm, transcribe, json_output):
+@click.pass_context
+def add(ctx, path, video_type, slug, tags, people, description, source, date, no_rename, no_llm, transcribe):
     """Catalogue a video file."""
     p = Path(path)
     if not p.exists():
         click.echo(format_error("add", f"File not found: {path}"))
+        ctx.exit(1)
         return
 
     meta = probe_file(p)
     if meta is None:
         click.echo(format_error("add", f"Could not read video metadata: {path}"))
+        ctx.exit(1)
         return
 
     file_hash = hash_file(p)
@@ -131,6 +137,7 @@ def add(path, video_type, slug, tags, people, description, source, date, no_rena
     except ValueError as e:
         click.echo(format_error("add", str(e)))
         conn.close()
+        ctx.exit(1)
         return
 
     record = get_video(conn, video_id)
@@ -144,8 +151,8 @@ def add(path, video_type, slug, tags, people, description, source, date, no_rena
 
 @cli.command()
 @click.argument("identifier")
-@click.option("--json", "json_output", is_flag=True, default=True)
-def info(identifier, json_output):
+@click.pass_context
+def info(ctx, identifier):
     """Show full record for a video."""
     conn = get_db()
     try:
@@ -156,6 +163,7 @@ def info(identifier, json_output):
     conn.close()
     if record is None:
         click.echo(format_error("info", f"Video not found: {identifier}"))
+        ctx.exit(1)
         return
     click.echo(format_response("info", record))
 
@@ -168,15 +176,15 @@ def info(identifier, json_output):
 @click.option("--person")
 @click.option("--tag")
 @click.option("--limit", default=50, type=int)
-@click.option("--json", "json_output", is_flag=True, default=False)
-def search(query, type_filter, year, source, person, tag, limit, json_output):
+@click.pass_context
+def search(ctx, query, type_filter, year, source, person, tag, limit):
     """Search the video catalogue."""
     from vidlib.db import search_videos
     conn = get_db()
     results = search_videos(conn, query, type_filter=type_filter, year_filter=year,
                             source_filter=source, person_filter=person, tag_filter=tag, limit=limit)
     conn.close()
-    if json_output:
+    if ctx.obj["json"]:
         click.echo(format_response("search", results))
     else:
         click.echo(format_table(results))
@@ -189,8 +197,8 @@ def search(query, type_filter, year, source, person, tag, limit, json_output):
 @click.option("--description")
 @click.option("--type", "video_type")
 @click.option("--slug")
-@click.option("--json", "json_output", is_flag=True, default=True)
-def edit(video_id, tags, people, description, video_type, slug, json_output):
+@click.pass_context
+def edit(ctx, video_id, tags, people, description, video_type, slug):
     """Update video metadata."""
     from vidlib.db import update_video
     import json as json_mod
@@ -199,6 +207,7 @@ def edit(video_id, tags, people, description, video_type, slug, json_output):
     if not record:
         click.echo(format_error("edit", f"Video not found: {video_id}"))
         conn.close()
+        ctx.exit(1)
         return
     updates = {}
     if description is not None:
@@ -218,14 +227,14 @@ def edit(video_id, tags, people, description, video_type, slug, json_output):
 
 
 @cli.command()
-@click.option("--json", "json_output", is_flag=True, default=False)
-def stats(json_output):
+@click.pass_context
+def stats(ctx):
     """Show catalogue statistics."""
     from vidlib.db import get_stats
     conn = get_db()
     s = get_stats(conn)
     conn.close()
-    if json_output:
+    if ctx.obj["json"]:
         click.echo(format_response("stats", s))
     else:
         click.echo(f"Total: {s['total_count']} videos")
@@ -238,8 +247,8 @@ def stats(json_output):
 @click.option("--id", "video_id", type=int, default=None)
 @click.option("--all", "sync_all", is_flag=True)
 @click.option("--dry-run", is_flag=True)
-@click.option("--json", "json_output", is_flag=True, default=True)
-def sync(video_id, sync_all, dry_run, json_output):
+@click.pass_context
+def sync(ctx, video_id, sync_all, dry_run):
     """Sync videos to LaCie via rsync/SSH."""
     from vidlib.sync import build_remote_path, sync_video
     from vidlib.db import update_video
@@ -252,6 +261,7 @@ def sync(video_id, sync_all, dry_run, json_output):
     else:
         click.echo(format_error("sync", "Specify --id N or --all"))
         conn.close()
+        ctx.exit(1)
         return
     results = []
     for record in records:
@@ -270,16 +280,18 @@ def sync(video_id, sync_all, dry_run, json_output):
 @click.argument("folder")
 @click.option("--no-llm", is_flag=True)
 @click.option("--dry-run", is_flag=True, help="Preview only, don't add")
-@click.option("--json", "json_output", is_flag=True, default=False)
-def batch(folder, no_llm, dry_run, json_output):
+@click.pass_context
+def batch(ctx, folder, no_llm, dry_run):
     """Scan a folder of videos and suggest cataloguing."""
     folder_path = Path(folder)
     if not folder_path.is_dir():
         click.echo(format_error("batch", f"Not a directory: {folder}"))
+        ctx.exit(1)
         return
     files = sorted(f for f in folder_path.iterdir() if f.suffix.lower() in VIDEO_EXTENSIONS)
     if not files:
         click.echo(format_error("batch", f"No video files found in {folder}"))
+        ctx.exit(1)
         return
     scan_results = []
     for f in files:
@@ -313,7 +325,8 @@ def batch(folder, no_llm, dry_run, json_output):
 @cli.command()
 @click.option("--format", "fmt", type=click.Choice(["json", "csv"]), default="json")
 @click.option("--output", "output_path", default=None)
-def export(fmt, output_path):
+@click.pass_context
+def export(ctx, fmt, output_path):
     """Export full catalogue."""
     import json as json_mod
     conn = get_db()

@@ -23,7 +23,7 @@ def test_add_creates_record(tmp_path):
     runner = CliRunner(env={"VIDLIB_DB": str(tmp_path / "test.db")})
     result = runner.invoke(cli, [
         "add", str(video), "--type", "demo", "--slug", "test-clip",
-        "--date", "2026-05-10", "--no-llm", "--json",
+        "--date", "2026-05-10", "--no-llm",
     ])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
@@ -39,7 +39,7 @@ def test_add_no_rename_flag(tmp_path):
     runner = CliRunner(env={"VIDLIB_DB": str(tmp_path / "test.db")})
     result = runner.invoke(cli, [
         "add", str(video), "--type", "personal", "--slug", "keep",
-        "--date", "2026-05-10", "--no-rename", "--no-llm", "--json",
+        "--date", "2026-05-10", "--no-rename", "--no-llm",
     ])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
@@ -54,8 +54,8 @@ def test_add_duplicate_detection(tmp_path):
     shutil.copy(FIXTURE, v1)
     shutil.copy(FIXTURE, v2)
     runner = CliRunner(env={"VIDLIB_DB": str(tmp_path / "test.db")})
-    runner.invoke(cli, ["add", str(v1), "--type", "demo", "--slug", "first", "--date", "2026-05-10", "--no-llm", "--json"])
-    result = runner.invoke(cli, ["add", str(v2), "--type", "demo", "--slug", "second", "--date", "2026-05-10", "--no-llm", "--json"])
+    runner.invoke(cli, ["add", str(v1), "--type", "demo", "--slug", "first", "--date", "2026-05-10", "--no-llm"])
+    result = runner.invoke(cli, ["add", str(v2), "--type", "demo", "--slug", "second", "--date", "2026-05-10", "--no-llm"])
     data = json.loads(result.output)
     assert data["status"] == "error"
     assert "Duplicate" in data["error"]
@@ -66,8 +66,8 @@ def test_info_by_id(tmp_path):
     video = tmp_path / "info_test.mp4"
     shutil.copy(FIXTURE, video)
     runner = CliRunner(env={"VIDLIB_DB": str(tmp_path / "test.db")})
-    runner.invoke(cli, ["add", str(video), "--type", "reel", "--slug", "info-test", "--date", "2026-05-10", "--no-llm", "--json"])
-    result = runner.invoke(cli, ["info", "1", "--json"])
+    runner.invoke(cli, ["add", str(video), "--type", "reel", "--slug", "info-test", "--date", "2026-05-10", "--no-llm"])
+    result = runner.invoke(cli, ["info", "1"])
     assert result.exit_code == 0
     data = json.loads(result.output)
     assert data["data"]["type"] == "reel"
@@ -87,13 +87,13 @@ def _seed_db(tmp_path):
             # make content distinct so sha256 duplicate check doesn't fire
             with open(video, "ab") as f:
                 f.write(b"\x00" * (i * 8))
-        runner.invoke(cli, ["add", str(video), "--type", vtype, "--slug", slug, "--date", date, "--no-llm", "--json"])
+        runner.invoke(cli, ["add", str(video), "--type", vtype, "--slug", slug, "--date", date, "--no-llm"])
     return runner
 
 
 def test_search_fts(tmp_path):
     runner = _seed_db(tmp_path)
-    result = runner.invoke(cli, ["search", "jen", "--json"])
+    result = runner.invoke(cli, ["search", "jen"])
     assert result.exit_code == 0
     data = json.loads(result.output)
     assert data["status"] == "ok"
@@ -101,25 +101,25 @@ def test_search_fts(tmp_path):
 
 def test_search_with_type_filter(tmp_path):
     runner = _seed_db(tmp_path)
-    result = runner.invoke(cli, ["search", "jen", "--type", "reel", "--json"])
+    result = runner.invoke(cli, ["search", "jen", "--type", "reel"])
     data = json.loads(result.output)
     assert len(data["data"]) == 0
 
 
 def test_edit_updates_fields(tmp_path):
     runner = _seed_db(tmp_path)
-    result = runner.invoke(cli, ["edit", "1", "--description", "Updated desc", "--json"])
+    result = runner.invoke(cli, ["edit", "1", "--description", "Updated desc"])
     assert result.exit_code == 0
     data = json.loads(result.output)
     assert data["status"] == "ok"
-    result = runner.invoke(cli, ["info", "1", "--json"])
+    result = runner.invoke(cli, ["info", "1"])
     info_data = json.loads(result.output)
     assert info_data["data"]["description"] == "Updated desc"
 
 
 def test_stats(tmp_path):
     runner = _seed_db(tmp_path)
-    result = runner.invoke(cli, ["stats", "--json"])
+    result = runner.invoke(cli, ["stats"])
     assert result.exit_code == 0
     data = json.loads(result.output)
     assert data["data"]["total_count"] == 2
