@@ -1,5 +1,7 @@
 import os
 import shutil
+import tempfile
+import json as json_mod
 from pathlib import Path
 import click
 from vidlib.db import init_db, insert_video, get_video, get_video_by_filename
@@ -147,6 +149,127 @@ def add(ctx, path, video_type, slug, tags, people, description, source, date, no
     if not description:
         warnings.append("No description generated")
     click.echo(format_response("add", record, warnings=warnings))
+
+    if transcribe:
+        ctx.invoke(transcribe_cmd, identifier=str(video_id), backend=None)
+
+
+def _get_config_path() -> Path:
+    return Path(os.environ.get("VIDLIB_CONFIG", str(Path.home() / ".vidlib" / "config.toml")))
+
+
+def _load_backend_module(backend: str):
+    """Return the backend module or None if unknown."""
+    if backend == "mlx":
+        from vidlib.transcribe import mlx as mlx_mod
+        return mlx_mod
+    elif backend == "groq":
+        from vidlib.transcribe import groq as groq_mod
+        return groq_mod
+    return None
+
+
+@cli.command("transcribe")
+@click.argument("identifier")
+@click.option("--backend", default=None, help="Backend: mlx or groq")
+@click.option("--language", default=None)
+@click.option("--model", default=None)
+@click.pass_context
+def transcribe_cmd(ctx, identifier, backend, language, model):
+    """Transcribe a video by ID or file path."""
+    from vidlib.config import load_config
+    from vidlib.transcribe.base import TranscribeRequest
+    from vidlib.transcribe import audio as audio_mod
+
+    cfg = load_config(_get_config_path())
+    transcribe_cfg = cfg.get("transcribe", {})
+
+    # Resolve backend
+    if not backend:
+        backend = transcribe_cfg.get("default_backend", "mlx")
+
+    backend_mod = _load_backend_module(backend)
+    if backend_mod is None:
+        click.echo(format_error("transcribe", f"Unknown backend: {backend}"))
+        ctx.exit(1)
+        return
+
+    if not backend_mod.check_runtime():
+        click.echo(format_error("transcribe", f"Backend '{backend}' is not available (missing deps or API key)"))
+        ctx.exit(1)
+        return
+
+    # Resolve model
+    backend_cfg = transcribe_cfg.get(backend, {})
+    model_name = model or backend_cfg.get("model") or backend_mod.default_model()
+    model_path = backend_cfg.get("model_path")
+
+    model_status = backend_mod.check_model(model_name, model_path)
+    if not model_status.installed:
+        click.echo(format_error("transcribe", f"Model '{model_name}' not installed for backend '{backend}'"))
+        ctx.exit(1)
+        return
+
+    # Determine source: numeric = DB lookup, else treat as file path
+    is_db_lookup = identifier.isdigit()
+    if is_db_lookup:
+        conn = get_db()
+        record = get_video(conn, int(identifier))
+        conn.close()
+        if record is None:
+            click.echo(format_error("transcribe", f"Video not found: {identifier}"))
+            ctx.exit(1)
+            return
+        video_path = Path(record["local_path"])
+    else:
+        video_path = Path(identifier)
+        if not video_path.exists():
+            click.echo(format_error("transcribe", f"File not found: {identifier}"))
+            ctx.exit(1)
+            return
+
+    # Extract audio to temp dir
+    fmt = "wav" if backend == "mlx" else "mp3"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        audio_path = audio_mod.extract_audio(video_path, Path(tmp_dir), format=fmt)
+        if audio_path is None or not audio_path.exists():
+            click.echo(format_error("transcribe", "Audio extraction failed"))
+            ctx.exit(1)
+            return
+
+        request = TranscribeRequest(
+            audio_path=audio_path,
+            language=language,
+            model=model_name,
+            model_path=model_path,
+        )
+        result = backend_mod.transcribe(request)
+
+    transcript_backend_str = f"{backend}:{result.model}"
+
+    if is_db_lookup:
+        from vidlib.db import update_video
+        from datetime import datetime
+        conn = get_db()
+        update_video(conn, int(identifier), {
+            "transcript": result.text,
+            "segments": result.segments_json(),
+            "transcript_backend": transcript_backend_str,
+            "transcribed_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
+        })
+        record = get_video(conn, int(identifier))
+        conn.close()
+        data = {
+            "id": record["id"],
+            "transcript": result.text,
+            "transcript_backend": transcript_backend_str,
+            "duration_secs": result.duration_secs,
+            "language": result.language,
+        }
+        click.echo(format_response("transcribe", data))
+    else:
+        # Path mode: return raw transcript result
+        click.echo(format_response("transcribe", result.to_dict()))
 
 
 @cli.command()
