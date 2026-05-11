@@ -1,15 +1,17 @@
 [project]
 name = "vidlib"
-version = "0.2.0"
+version = "0.3.0"
 requires-python = ">=3.11"
 dependencies = [
     "click>=8.0",
     "httpx>=0.27",
     "tomli-w>=1.0",
+    "Pillow>=10.0",
 ]
 
 [project.optional-dependencies]
 mlx = ["mlx-whisper>=0.4"]
+apple = ["pyobjc-framework-Vision>=10.0"]
 
 [project.scripts]
 vidlib = "vidlib.cli:cli"

@@ -20,6 +20,19 @@ DEFAULT_CONFIG = {
             "model": "mlx-community/whisper-large-v3-turbo",
         },
     },
+    "vision": {
+        "default_backend": "ollama",
+        "max_frames": 128,
+        "min_frames": 8,
+        "ollama": {
+            "model": "qwen2.5vl:3b",
+            "host": "http://localhost:11434",
+        },
+        "gemini": {
+            "api_key_env": "GEMINI_API_KEY",
+            "model": "gemini-2.5-flash",
+        },
+    },
 }
 
 def load_config(config_path: Path) -> dict:
