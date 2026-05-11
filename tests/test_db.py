@@ -220,3 +220,60 @@ def test_get_stats(tmp_path):
     assert stats["synced_count"] == 1
     assert stats["local_only_count"] == 1
     conn.close()
+
+
+def test_schema_version_table_exists(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'")
+    assert cursor.fetchone() is not None
+    conn.close()
+
+
+def test_schema_version_is_current(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    assert version == 2
+    conn.close()
+
+
+def test_migration_adds_transcript_columns(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)").fetchall()}
+    assert "segments" in cols
+    assert "transcript_backend" in cols
+    assert "transcribed_at" in cols
+    conn.close()
+
+
+def test_migration_is_idempotent(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    conn.close()
+    conn = init_db(db_path)
+    version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    assert version == 2
+    conn.close()
+
+
+def test_insert_video_with_segments(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = init_db(db_path)
+    vid = insert_video(conn, {
+        "filename": "20260510-talk-test.mp4",
+        "type": "talk",
+        "slug": "test",
+        "date": "2026-05-10",
+        "transcript": "Hello world",
+        "segments": '[{"start": 0.0, "end": 1.5, "text": "Hello world"}]',
+        "transcript_backend": "mlx:whisper-large-v3-turbo",
+        "transcribed_at": "2026-05-10T12:00:00",
+        "sha256": "seghash",
+    })
+    video = get_video(conn, vid)
+    assert video["segments"] is not None
+    assert video["transcript_backend"] == "mlx:whisper-large-v3-turbo"
+    assert video["transcribed_at"] == "2026-05-10T12:00:00"
+    conn.close()

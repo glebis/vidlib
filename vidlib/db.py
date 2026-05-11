@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS videos (
   source        TEXT,
   subtitles     TEXT DEFAULT '[]',
   sha256        TEXT,
+  segments        TEXT,
+  transcript_backend TEXT,
+  transcribed_at  TEXT,
   created_at    TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
   updated_at    TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
 );
@@ -57,12 +60,45 @@ CREATE INDEX IF NOT EXISTS idx_videos_date ON videos(date);
 CREATE INDEX IF NOT EXISTS idx_videos_sha256 ON videos(sha256);
 """
 
+MIGRATIONS = {
+    1: "",  # v1 = original schema
+    2: """
+        ALTER TABLE videos ADD COLUMN segments TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN transcript_backend TEXT DEFAULT NULL;
+        ALTER TABLE videos ADD COLUMN transcribed_at TEXT DEFAULT NULL;
+    """,
+}
+
 
 def init_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS schema_version (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
+        )
+    """)
+    current = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] or 0
+    if current == 0:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)").fetchall()}
+        if "segments" in cols:
+            # New DB: SCHEMA already includes all columns, mark all versions applied
+            for v in sorted(MIGRATIONS.keys()):
+                conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", (v,))
+            conn.commit()
+            return conn
+        else:
+            # Old DB: v1 schema, needs migration
+            conn.execute("INSERT OR IGNORE INTO schema_version (version) VALUES (?)", (1,))
+            current = 1
+    for version in sorted(MIGRATIONS.keys()):
+        if version > current and MIGRATIONS[version]:
+            conn.executescript(MIGRATIONS[version])
+            conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+    conn.commit()
     return conn
 
 
@@ -87,6 +123,7 @@ def insert_video(conn: sqlite3.Connection, data: dict) -> int:
         "filename", "original_name", "type", "slug", "date", "description",
         "duration_secs", "width", "height", "codec", "filesize", "local_path",
         "remote_path", "transcript", "tags", "people", "source", "subtitles", "sha256",
+        "segments", "transcript_backend", "transcribed_at",
     ]
     present = {k: v for k, v in data.items() if k in columns and v is not None}
     cols = ", ".join(present.keys())
@@ -152,6 +189,7 @@ def update_video(conn: sqlite3.Connection, video_id: int, data: dict) -> None:
     allowed = {
         "filename", "type", "slug", "date", "description", "local_path",
         "remote_path", "transcript", "tags", "people", "source", "subtitles",
+        "segments", "transcript_backend", "transcribed_at",
     }
     updates = {k: v for k, v in data.items() if k in allowed}
     if not updates:
