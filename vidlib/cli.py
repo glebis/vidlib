@@ -399,6 +399,32 @@ def sync(ctx, video_id, sync_all, dry_run):
     click.echo(format_response("sync", results))
 
 
+@cli.command("config")
+@click.option("--show", is_flag=True, help="Show current configuration")
+@click.option("--set", "set_value", default=None, metavar="KEY=VALUE", help="Set a config value (dotted key)")
+@click.pass_context
+def config_cmd(ctx, show, set_value):
+    """Show or update vidlib configuration."""
+    from vidlib.config import load_config, save_config, set_value as cfg_set_value
+
+    config_path = _get_config_path()
+    cfg = load_config(config_path)
+
+    if set_value:
+        if "=" not in set_value:
+            click.echo(format_error("config", "Invalid format — use KEY=VALUE"))
+            ctx.exit(1)
+            return
+        key, _, value = set_value.partition("=")
+        cfg_set_value(cfg, key.strip(), value.strip())
+        save_config(config_path, cfg)
+        click.echo(format_response("config", {"key": key.strip(), "value": value.strip()}))
+    elif show:
+        click.echo(format_response("config", cfg))
+    else:
+        click.echo(format_response("config", cfg))
+
+
 @cli.command()
 @click.argument("folder")
 @click.option("--no-llm", is_flag=True)
