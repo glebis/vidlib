@@ -41,7 +41,7 @@ def test_insert_and_get_video(tmp_path):
         "filesize": 5000000,
         "local_path": "/tmp/videos/20260510-reel-linkedin-ai.mp4",
         "tags": '["ai", "linkedin"]',
-        "people": '["@Gleb-Kalinin"]',
+        "people": '["@Alice-Smith"]',
         "source": "riverside",
         "sha256": "abc123",
     })
@@ -93,7 +93,7 @@ def test_fts_search(tmp_path):
         "slug": "jen-call",
         "date": "2026-05-10",
         "description": "Weekly sync with Jen about product roadmap",
-        "people": '["@Jen-Jeng"]',
+        "people": '["@Bob-Jones"]',
         "sha256": "hash1",
     })
     insert_video(conn, {

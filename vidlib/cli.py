@@ -549,7 +549,7 @@ def sync(ctx, video_id, sync_all, dry_run):
     remote_base = sync_cfg.get("remote_base", "Videos")
 
     if not ssh_host:
-        click.echo(format_error("sync", "sync.ssh_host not set. Run: vidlib config --set sync.ssh_host=mac-mini"))
+        click.echo(format_error("sync", "sync.ssh_host not set. Run: vidlib config --set sync.ssh_host=your-server"))
         ctx.exit(1)
         return
 

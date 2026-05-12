@@ -15,8 +15,8 @@ def test_parse_filename_invalid():
     assert parse_filename("random_video.mp4") is None
 
 def test_parse_filename_long_slug():
-    result = parse_filename("20260510-meeting-gleb-jen-jeng-product-review.mp4")
-    assert result["slug"] == "gleb-jen-jeng-product-review"
+    result = parse_filename("20260510-meeting-alice-bob-product-review.mp4")
+    assert result["slug"] == "alice-bob-product-review"
     assert result["type"] == "meeting"
 
 def test_extract_date_from_recording_name():
