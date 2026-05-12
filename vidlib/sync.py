@@ -1,4 +1,5 @@
 import subprocess
+import shlex
 
 TYPE_PLURAL = {
     "reel": "reels", "demo": "demos", "meeting": "meetings", "talk": "talks",
@@ -24,7 +25,7 @@ def build_rsync_command(local_path: str, remote_path: str, ssh_host: str, dry_ru
 
 def sync_video(local_path: str, remote_path: str, ssh_host: str, dry_run: bool = False) -> dict:
     remote_dir = "/".join(remote_path.split("/")[:-1])
-    subprocess.run(["ssh", ssh_host, f"mkdir -p {remote_dir}"], capture_output=True, timeout=15)
+    subprocess.run(["ssh", ssh_host, f"mkdir -p {shlex.quote(remote_dir)}"], capture_output=True, timeout=15)
     cmd = build_rsync_command(local_path, remote_path, ssh_host, dry_run=dry_run)
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)

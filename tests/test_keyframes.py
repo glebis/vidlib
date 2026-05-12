@@ -1,6 +1,7 @@
 import math
 from pathlib import Path
-from vidlib.vision.keyframes import extract_keyframes, compute_target_frames, _is_black_frame
+from unittest.mock import patch, MagicMock
+from vidlib.vision.keyframes import extract_keyframes, compute_target_frames, _is_black_frame, _scene_change_extract
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample.mp4"
 
@@ -47,3 +48,11 @@ def test_is_black_frame(tmp_path):
     white = tmp_path / "white.jpg"
     Image.new("RGB", (100, 100), (255, 255, 255)).save(white)
     assert _is_black_frame(white) is False
+
+@patch("vidlib.vision.keyframes.subprocess.run")
+def test_scene_change_extract_caps_frames(mock_run, tmp_path):
+    mock_run.return_value = MagicMock(stderr="")
+    _scene_change_extract(FIXTURE, tmp_path, target=5)
+    cmd = mock_run.call_args.args[0]
+    assert "-frames:v" in cmd
+    assert cmd[cmd.index("-frames:v") + 1] == "15"

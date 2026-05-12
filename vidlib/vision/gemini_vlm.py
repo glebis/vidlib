@@ -58,8 +58,8 @@ def _call_gemini(frames: list[Path], prompt: str, model: str) -> dict:
         "contents": [{"parts": parts}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
-    url = f"{API_URL}/{model}:generateContent?key={api_key}"
-    response = httpx.post(url, json=payload, timeout=120.0)
+    url = f"{API_URL}/{model}:generateContent"
+    response = httpx.post(url, headers={"x-goog-api-key": api_key}, json=payload, timeout=120.0)
     response.raise_for_status()
     result = response.json()
     text = result.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "{}")

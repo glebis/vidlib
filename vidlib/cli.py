@@ -104,12 +104,11 @@ def add(ctx, path, video_type, slug, tags, people, description, source, date, no
         description = generate_description(filename=p.name, metadata=meta)
 
     ext = p.suffix
-    new_filename = generate_filename(date, video_type, slug, ext)
+    new_filename = p.name if no_rename else generate_filename(date, video_type, slug, ext)
 
     original_name = p.name
     if not no_rename:
         new_path = p.parent / new_filename
-        shutil.move(str(p), str(new_path))
         local_path = str(new_path)
     else:
         local_path = str(p)
@@ -142,6 +141,8 @@ def add(ctx, path, video_type, slug, tags, people, description, source, date, no
         conn.close()
         ctx.exit(1)
         return
+    if not no_rename:
+        shutil.move(str(p), str(new_path))
 
     record = get_video(conn, video_id)
     conn.close()
@@ -155,7 +156,7 @@ def add(ctx, path, video_type, slug, tags, people, description, source, date, no
         ctx.invoke(transcribe_cmd, identifier=str(video_id), backend=None)
 
     if run_analyze:
-        ctx.invoke(analyze_cmd, identifier=str(video_id), backend="ollama", max_frames=None, no_apple_vision=False)
+        ctx.invoke(analyze_cmd, identifier=str(video_id), backend=None, max_frames=None, no_apple_vision=False)
 
 
 def _get_config_path() -> Path:
@@ -235,8 +236,15 @@ def transcribe_cmd(ctx, identifier, backend, language, model):
     # Extract audio to temp dir
     fmt = "wav" if backend == "mlx" else "mp3"
     with tempfile.TemporaryDirectory() as tmp_dir:
-        audio_path = audio_mod.extract_audio(video_path, Path(tmp_dir), format=fmt)
-        if audio_path is None or not audio_path.exists():
+        if backend == "groq":
+            chunk_minutes = backend_cfg.get("chunk_minutes", 20)
+            audio_chunks = audio_mod.extract_audio_chunked(video_path, Path(tmp_dir), chunk_minutes=chunk_minutes, format=fmt)
+            audio_path = Path(tmp_dir) / f"{video_path.stem}.{fmt}"
+            audio_ok = bool(audio_chunks)
+        else:
+            audio_path = audio_mod.extract_audio(video_path, Path(tmp_dir), format=fmt)
+            audio_ok = audio_path is not None and audio_path.exists()
+        if not audio_ok:
             click.echo(format_error("transcribe", "Audio extraction failed"))
             ctx.exit(1)
             return
@@ -289,15 +297,24 @@ def _load_vision_backend_module(backend: str):
 
 @cli.command("analyze")
 @click.argument("identifier")
-@click.option("--backend", default="ollama", help="Vision backend: ollama or gemini")
+@click.option("--backend", default=None, help="Vision backend: ollama or gemini")
 @click.option("--frames", "max_frames", type=int, default=None, help="Max keyframes to extract")
 @click.option("--no-apple-vision", is_flag=True, help="Skip Apple Vision OCR/face analysis")
 @click.pass_context
 def analyze_cmd(ctx, identifier, backend, max_frames, no_apple_vision):
     """Analyze a video with vision AI by ID or file path."""
+    from vidlib.config import load_config
     from vidlib.vision import keyframes as keyframes_mod
     from vidlib.vision import apple_vision as apple_vision_mod
     from vidlib.vision import select as select_mod
+
+    cfg = load_config(_get_config_path())
+    vision_cfg = cfg.get("vision", {})
+    if not backend:
+        backend = vision_cfg.get("default_backend", "ollama")
+    backend_cfg = vision_cfg.get(backend, {})
+    if max_frames is None:
+        max_frames = vision_cfg.get("max_frames")
 
     # Resolve vision backend
     backend_mod = _load_vision_backend_module(backend)
@@ -306,13 +323,15 @@ def analyze_cmd(ctx, identifier, backend, max_frames, no_apple_vision):
         ctx.exit(1)
         return
 
-    if not backend_mod.check_runtime():
+    host = backend_cfg.get("host") if backend == "ollama" else None
+    runtime_ok = backend_mod.check_runtime(host) if host else backend_mod.check_runtime()
+    if not runtime_ok:
         click.echo(format_error("analyze", f"Vision backend '{backend}' is not available"))
         ctx.exit(1)
         return
 
-    model_name = backend_mod.default_model()
-    model_status = backend_mod.check_model(model_name)
+    model_name = backend_cfg.get("model") or backend_mod.default_model()
+    model_status = backend_mod.check_model(model_name, host) if host else backend_mod.check_model(model_name)
     if not model_status.installed:
         click.echo(format_error("analyze", f"Model '{model_name}' not installed for backend '{backend}'"))
         ctx.exit(1)
@@ -370,7 +389,10 @@ def analyze_cmd(ctx, identifier, backend, max_frames, no_apple_vision):
         context = " | ".join(context_parts) if context_parts else "No additional context"
 
         # Call VLM
-        description = backend_mod.describe(frames, context=context, model=model_name)
+        if host:
+            description = backend_mod.describe(frames, context=context, model=model_name, host=host)
+        else:
+            description = backend_mod.describe(frames, context=context, model=model_name)
 
     # Build result dict
     result_data = {
@@ -534,6 +556,11 @@ def sync(ctx, video_id, sync_all, dry_run):
     conn = get_db()
     if video_id:
         records = [get_video(conn, video_id)]
+        if records[0] is None:
+            click.echo(format_error("sync", f"Video not found: {video_id}"))
+            conn.close()
+            ctx.exit(1)
+            return
     elif sync_all:
         rows = conn.execute("SELECT * FROM videos WHERE remote_path IS NULL AND local_path IS NOT NULL").fetchall()
         records = [dict(r) for r in rows]
@@ -572,13 +599,30 @@ def config_cmd(ctx, show, set_value):
             ctx.exit(1)
             return
         key, _, value = set_value.partition("=")
-        cfg_set_value(cfg, key.strip(), value.strip())
+        parsed_value = _parse_config_value(value.strip())
+        cfg_set_value(cfg, key.strip(), parsed_value)
         save_config(config_path, cfg)
-        click.echo(format_response("config", {"key": key.strip(), "value": value.strip()}))
+        click.echo(format_response("config", {"key": key.strip(), "value": parsed_value}))
     elif show:
         click.echo(format_response("config", cfg))
     else:
         click.echo(format_response("config", cfg))
+
+
+def _parse_config_value(value: str):
+    lowered = value.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        return value
 
 
 @cli.command()

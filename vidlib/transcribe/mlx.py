@@ -1,18 +1,15 @@
 from pathlib import Path
+import importlib.util
 from vidlib.transcribe.base import TranscribeRequest, TranscriptResult, Segment, ModelStatus
 
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
-
-try:
-    import mlx_whisper
-except ImportError:
-    mlx_whisper = None
+mlx_whisper = None
 
 def default_model() -> str:
     return DEFAULT_MODEL
 
 def check_runtime() -> bool:
-    return mlx_whisper is not None
+    return mlx_whisper is not None or importlib.util.find_spec("mlx_whisper") is not None
 
 def check_model(model: str | None, model_path: str | None) -> ModelStatus:
     name = model or DEFAULT_MODEL
@@ -28,8 +25,13 @@ def check_model(model: str | None, model_path: str | None) -> ModelStatus:
     return ModelStatus(installed=False, path=None, size_bytes=None, name=name)
 
 def transcribe(request: TranscribeRequest) -> TranscriptResult:
+    global mlx_whisper
     if mlx_whisper is None:
-        raise RuntimeError("mlx_whisper not installed. pip install mlx-whisper")
+        try:
+            import mlx_whisper as mlx_whisper_mod
+        except ImportError as e:
+            raise RuntimeError("mlx_whisper not installed. pip install mlx-whisper") from e
+        mlx_whisper = mlx_whisper_mod
     model_name = request.model or DEFAULT_MODEL
     model_path = request.model_path or _find_model_path(model_name)
     kwargs = {"path_or_hf_repo": model_path or model_name}

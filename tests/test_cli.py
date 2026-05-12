@@ -44,6 +44,7 @@ def test_add_no_rename_flag(tmp_path):
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["data"]["original_name"] == "keep_name.mp4"
+    assert data["data"]["filename"] == "keep_name.mp4"
     assert (tmp_path / "keep_name.mp4").exists()
 
 
@@ -59,6 +60,7 @@ def test_add_duplicate_detection(tmp_path):
     data = json.loads(result.output)
     assert data["status"] == "error"
     assert "Duplicate" in data["error"]
+    assert v2.exists()
 
 
 def test_info_by_id(tmp_path):

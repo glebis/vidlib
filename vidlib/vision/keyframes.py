@@ -18,7 +18,7 @@ def extract_keyframes(video_path: Path, output_dir: Path, max_frames: int | None
     if duration is None or duration <= 0:
         return _uniform_extract(video_path, output_dir, 8)
     target = max_frames or compute_target_frames(duration)
-    scene_frames = _scene_change_extract(video_path, output_dir)
+    scene_frames = _scene_change_extract(video_path, output_dir, target)
     if len(scene_frames) >= target:
         scene_frames = _subsample_by_spread(scene_frames, target)
     elif len(scene_frames) < target:
@@ -30,8 +30,14 @@ def extract_keyframes(video_path: Path, output_dir: Path, max_frames: int | None
         scene_frames = _subsample_by_spread(scene_frames, target)
     return scene_frames
 
-def _scene_change_extract(video_path: Path, output_dir: Path) -> list[Path]:
-    cmd = ["ffmpeg", "-i", str(video_path), "-vf", "select='gt(scene,0.3)',showinfo", "-vsync", "vfr", str(output_dir / "scene_%04d.jpg"), "-y"]
+def _scene_change_extract(video_path: Path, output_dir: Path, target: int) -> list[Path]:
+    cmd = [
+        "ffmpeg", "-i", str(video_path),
+        "-vf", "select='gt(scene,0.3)',showinfo",
+        "-vsync", "vfr",
+        "-frames:v", str(target * 3),
+        str(output_dir / "scene_%04d.jpg"), "-y",
+    ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:

@@ -27,3 +27,14 @@ def test_config_set_nested(tmp_path):
     result = runner.invoke(cli, ["config", "--show"])
     data = json.loads(result.output)
     assert data["data"]["transcribe"]["mlx"]["model_path"] == "/custom/path"
+
+def test_config_set_coerces_types(tmp_path):
+    runner = CliRunner(env={"VIDLIB_CONFIG": str(tmp_path / "config.toml")})
+    assert runner.invoke(cli, ["config", "--set", "sync.enabled=false"]).exit_code == 0
+    assert runner.invoke(cli, ["config", "--set", "vision.max_frames=12"]).exit_code == 0
+    assert runner.invoke(cli, ["config", "--set", "transcribe.groq.timeout=2.5"]).exit_code == 0
+    result = runner.invoke(cli, ["config", "--show"])
+    data = json.loads(result.output)
+    assert data["data"]["sync"]["enabled"] is False
+    assert data["data"]["vision"]["max_frames"] == 12
+    assert data["data"]["transcribe"]["groq"]["timeout"] == 2.5

@@ -75,3 +75,34 @@ def test_analyze_unknown_backend():
     result = CliRunner().invoke(cli, ["analyze", str(FIXTURE), "--backend", "nonexistent"])
     data = json.loads(result.output)
     assert data["status"] == "error"
+
+@patch("vidlib.vision.ollama_vlm.describe")
+@patch("vidlib.vision.ollama_vlm.check_runtime", return_value=True)
+@patch("vidlib.vision.ollama_vlm.check_model")
+@patch("vidlib.vision.apple_vision.analyze_frames")
+@patch("vidlib.vision.keyframes.extract_keyframes")
+def test_analyze_reads_vision_config(mock_kf, mock_av, mock_check, mock_runtime, mock_describe, tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '[vision]\n'
+        'default_backend = "ollama"\n'
+        'max_frames = 3\n'
+        '[vision.ollama]\n'
+        'model = "custom-vlm"\n'
+        'host = "http://ollama.example"\n'
+    )
+    frame = tmp_path / "f1.jpg"
+    frame.write_bytes(b"fake")
+    mock_kf.return_value = [frame]
+    mock_av.return_value = None
+    mock_check.return_value = ModelStatus(installed=True, path=None, size_bytes=None, name="custom-vlm")
+    mock_describe.return_value = _mock_description()
+    runner = CliRunner(env={"VIDLIB_CONFIG": str(config_path)})
+    result = runner.invoke(cli, ["analyze", str(FIXTURE), "--no-apple-vision"])
+    assert result.exit_code == 0, result.output
+    mock_runtime.assert_called_once_with("http://ollama.example")
+    mock_check.assert_called_once_with("custom-vlm", "http://ollama.example")
+    mock_kf.assert_called_once()
+    assert mock_kf.call_args.kwargs["max_frames"] == 3
+    assert mock_describe.call_args.kwargs["model"] == "custom-vlm"
+    assert mock_describe.call_args.kwargs["host"] == "http://ollama.example"

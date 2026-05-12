@@ -58,3 +58,17 @@ def test_transcribe_backend_not_available(tmp_path):
     result = runner.invoke(cli, ["transcribe", "1", "--backend", "nonexistent"])
     data = json.loads(result.output)
     assert data["status"] == "error"
+
+@patch("vidlib.transcribe.groq.transcribe")
+@patch("vidlib.transcribe.groq.check_runtime", return_value=True)
+@patch("vidlib.transcribe.groq.check_model")
+@patch("vidlib.transcribe.audio.extract_audio_chunked")
+def test_transcribe_groq_uses_chunked_audio(mock_extract_chunked, mock_check_model, mock_runtime, mock_transcribe, tmp_path):
+    mock_check_model.return_value = ModelStatus(installed=True, path=None, size_bytes=None, name="test")
+    chunk = tmp_path / "sample_chunk_000.mp3"
+    chunk.write_bytes(b"fake audio")
+    mock_extract_chunked.return_value = [chunk]
+    mock_transcribe.return_value = _mock_transcript()
+    result = CliRunner().invoke(cli, ["transcribe", str(FIXTURE), "--backend", "groq"])
+    assert result.exit_code == 0, result.output
+    assert mock_extract_chunked.called

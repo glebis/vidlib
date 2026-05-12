@@ -37,6 +37,7 @@ def transcribe(request: TranscribeRequest) -> TranscriptResult:
             end = round(seg.get("end", 0.0) + time_offset, 2)
             all_segments.append(Segment(start=start, end=end, text=seg.get("text", "").strip()))
             chunk_end = seg.get("end", 0.0)
+        # Groq segment ends are used as an approximate chunk duration for contiguous ffmpeg chunks.
         time_offset += chunk_end
     return TranscriptResult(
         text=" ".join(all_text),
