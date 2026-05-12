@@ -510,9 +510,27 @@ def stats(ctx):
 @click.option("--dry-run", is_flag=True)
 @click.pass_context
 def sync(ctx, video_id, sync_all, dry_run):
-    """Sync videos to LaCie via rsync/SSH."""
+    """Sync videos to remote storage via rsync/SSH."""
     from vidlib.sync import build_remote_path, sync_video
     from vidlib.db import update_video
+    from vidlib.config import load_config, get_value
+
+    cfg = load_config(_get_config_path())
+    sync_cfg = cfg.get("sync", {})
+
+    if not sync_cfg.get("enabled", False):
+        click.echo(format_error("sync", "Sync not configured. Run: vidlib config --set sync.enabled=true && vidlib config --set sync.ssh_host=<host> && vidlib config --set sync.remote_base=<path>"))
+        ctx.exit(1)
+        return
+
+    ssh_host = sync_cfg.get("ssh_host")
+    remote_base = sync_cfg.get("remote_base", "Videos")
+
+    if not ssh_host:
+        click.echo(format_error("sync", "sync.ssh_host not set. Run: vidlib config --set sync.ssh_host=mac-mini"))
+        ctx.exit(1)
+        return
+
     conn = get_db()
     if video_id:
         records = [get_video(conn, video_id)]
@@ -528,8 +546,8 @@ def sync(ctx, video_id, sync_all, dry_run):
     for record in records:
         if record is None:
             continue
-        remote = build_remote_path(record["date"], record["type"], record["filename"])
-        result = sync_video(record["local_path"], remote, dry_run=dry_run)
+        remote = build_remote_path(record["date"], record["type"], record["filename"], remote_base=remote_base)
+        result = sync_video(record["local_path"], remote, ssh_host=ssh_host, dry_run=dry_run)
         if result["success"] and not dry_run:
             update_video(conn, record["id"], {"remote_path": remote})
         results.append({"id": record["id"], "filename": record["filename"], **result})

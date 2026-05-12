@@ -8,6 +8,9 @@ except ImportError:
     tomli_w = None
 
 DEFAULT_CONFIG = {
+    "sync": {
+        "enabled": False,
+    },
     "transcribe": {
         "default_backend": "mlx",
         "groq": {
