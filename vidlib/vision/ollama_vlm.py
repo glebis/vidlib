@@ -63,7 +63,7 @@ def _call_ollama(frames: list[Path], prompt: str, model: str, host: str) -> dict
         "format": "json",
         "stream": False,
     }
-    response = httpx.post(f"{host}/api/chat", json=payload, timeout=120.0)
+    response = httpx.post(f"{host}/api/chat", json=payload, timeout=600.0)
     response.raise_for_status()
     result = response.json()
     content = result.get("message", {}).get("content", "{}")
